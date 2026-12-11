@@ -1,115 +1,325 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MedStock Scanner</title>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MedStock V2</title>
 <style>
-body{font:16px system-ui;background:#edf4f7;color:#173348;max-width:600px;margin:auto;padding:20px}
-video,input,button{box-sizing:border-box;width:100%;margin:6px 0;padding:12px;border-radius:8px;border:1px solid #b7cbd4}
-video{background:#173348;padding:0}
+*{box-sizing:border-box}
+body{font:15px system-ui;background:#eef3f7;color:#183449;max-width:700px;margin:auto;padding:16px}
+section{background:white;padding:16px;border-radius:14px;margin:14px 0}
+input,button,select{width:100%;padding:12px;margin:6px 0;border:1px solid #bacbd5;border-radius:8px;font:inherit}
 button{background:#176d79;color:white;font-weight:bold}
-label{display:block}
-article{background:white;padding:12px;margin:8px 0;border-radius:8px}
+video{width:100%;background:#173348;border-radius:10px}
+label{display:block;margin-top:8px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:#edf4f7;padding:15px;border-radius:10px}
+.stat b{display:block;font-size:26px}
+.item{border:1px solid #ccd9e0;padding:12px;margin:10px 0;border-radius:10px;overflow-wrap:anywhere}
+small{color:#526477}
 </style>
-<h1>MedStock Scanner</h1>
-<p>Demo only. Use fictional inventory data.</p>
+</head>
+<body>
+<h1>MedStock V2</h1>
+<small>Medical Inventory Management - Demo</small>
+
+<section>
+<h2>Expiration Dashboard</h2>
+<div class="stats" id="stats"></div>
+</section>
+
+<section>
+<h2>Register Supply</h2>
 <video id="video" playsinline muted></video>
-<button id="start">Open camera</button>
-<button id="stop">Stop camera</button>
-<p id="status" role="status">Ready</p>
+<button id="start">Open Camera</button>
+<button id="stop">Stop Camera</button>
+<p id="status">Ready</p>
+
+<label>Barcode / UDI
+<input id="raw">
+</label>
+<button id="decode">Decode GS1</button>
+<button id="test">Test Sample Barcode</button>
+
 <form id="form">
-<label>Barcode<input id="raw"></label>
-<button type="button" id="decode">Decode GS1</button>
-<label>Product name<input id="name" required></label>
-<label>Lot<input id="lot" required></label>
-<label>Expiration<input id="exp" type="date" required></label>
-<label>Quantity<input id="qty" type="number" min="1" value="1" required></label>
-<label>Location<input id="loc" required></label>
-<button>Save test item</button>
+<label>GTIN / Product ID
+<input id="gtin">
+</label>
+<label>Product Name
+<input id="product" required>
+</label>
+<label>Lot Number
+<input id="lot" required>
+</label>
+<label>Expiration Date
+<input id="exp" type="date" required>
+</label>
+<label>Quantity
+<input id="qty" type="number" min="1" step="1" value="1" required>
+</label>
+<label>Storage Location
+<input id="loc" required>
+</label>
+<label>
+<input id="verify" type="checkbox" style="width:auto" required>
+I verified LOT and EXP.
+</label>
+<button type="submit">Save Inventory</button>
 </form>
-<h2>Test inventory</h2>
+</section>
+
+<section>
+<h2>Stock Inventory</h2>
+<input id="search" placeholder="Search product, LOT or location">
+<select id="filter">
+<option value="all">All supplies</option>
+<option value="expired">Expired</option>
+<option value="30">Within 30 days</option>
+<option value="60">Within 60 days</option>
+<option value="90">Within 90 days</option>
+</select>
 <div id="items"></div>
+</section>
+<small>Demo only. Use fictional inventory data. Local browser storage only.</small>
+
 <script>
 const $=id=>document.getElementById(id);
-let stream,active=false,rows=[];
-const msg=s=>$('status').textContent=s;
-function stop(){
-active=false;
-stream?.getTracks().forEach(t=>t.stop());
-$('video').srcObject=null;
+let rows=[],catalog={},editing=-1;
+let stream=null,active=false,session=0;
+
+try{
+rows=JSON.parse(localStorage.getItem('medstock_rows')||'[]');
+catalog=JSON.parse(localStorage.getItem('medstock_catalog')||'{}');
+}catch(e){}
+
+function msg(s){
+$('status').textContent=s;
 }
+
+function persist(){
+try{
+localStorage.setItem('medstock_rows',JSON.stringify(rows));
+localStorage.setItem('medstock_catalog',JSON.stringify(catalog));
+return true;
+}catch(e){
+alert('Storage failed');
+return false;
+}
+}
+
 function decode(){
-let s=$('raw').value.trim().replace(/^\]d2|^\]C1/,'');
-$('lot').value='';
-$('exp').value='';
-let e='',l='';
-if(s.includes('(17)')){
+let s=$('raw').value.trim();
+s=s.replace(/^\](d2|C1|Q3)/,'');
+let g='',l='',e='';
+$('verify').checked=false;
+
+if(s.includes('(01)')){
+g=s.match(/\(01\)(\d{14})/)?.[1]||'';
 e=s.match(/\(17\)(\d{6})/)?.[1]||'';
-l=s.match(/\(10\)([^\(\x1d]+)/)?.[1]||'';
-}else if(s.startsWith('01')&&s.length>=16){
+l=s.match(/\(10\)([^(\x1d]+)/)?.[1]||'';
+}else if(s.startsWith('01')){
+g=s.slice(2,16);
 let p=16;
 while(p<s.length){
 if(s[p]==='\x1d'){p++;continue}
-let ai=s.slice(p,p+2);p+=2;
-if(ai==='17'){e=s.slice(p,p+6);p+=6}
-else if(ai==='10'||ai==='21'){
+let ai=s.slice(p,p+2);
+p+=2;
+if(['17','11','15','13','12'].includes(ai)){
+let v=s.slice(p,p+6);
+if(ai==='17')e=v;
+p+=6;
+}else if(ai==='10'||ai==='21'){
 let q=s.indexOf('\x1d',p);
 if(q<0)q=s.length;
 if(ai==='10')l=s.slice(p,q);
-p=q
-}else break
+p=q;
+}else break;
 }
 }
-if(l)$('lot').value=l;
+
+$('gtin').value=g;
+$('lot').value=l;
+$('exp').value='';
+$('product').value=catalog[g]||'';
+
 if(/^\d{6}$/.test(e)){
-let y=2000+ +e.slice(0,2),m=+e.slice(2,4),d=+e.slice(4);
-if(m>=1&&m<=12&&d>=1&&d<=new Date(y,m,0).getDate())
-$('exp').value=`${y}-${e.slice(2,4)}-${e.slice(4)}`
+let y=2000+Number(e.slice(0,2));
+let m=Number(e.slice(2,4));
+let d=Number(e.slice(4,6));
+if(m>=1&&m<=12&&d>=1&&d<=new Date(y,m,0).getDate()){
+$('exp').value=y+'-'+e.slice(2,4)+'-'+e.slice(4,6);
 }
-msg('Verify LOT and EXP on packaging. Fill missing fields manually.')
 }
+
+msg(l&&$('exp').value?
+'LOT and EXP detected. Verify label.':
+'Missing fields. Enter manually.');
+}
+
 $('decode').onclick=decode;
-$('stop').onclick=stop;
+
+$('test').onclick=()=>{
+$('raw').value='010404696418854117310630100062080258';
+decode();
+};
+
+function stop(){
+session++;
+active=false;
+if(stream)stream.getTracks().forEach(t=>t.stop());
+stream=null;
+$('video').srcObject=null;
+}
+
+$('stop').onclick=()=>{
+stop();
+msg('Camera stopped');
+};
+
 $('start').onclick=async()=>{
 stop();
+let token=session;
 try{
-if(!('BarcodeDetector' in window))
-throw Error('Barcode detection not supported in this browser. Use manual entry.');
-let formats=(await BarcodeDetector.getSupportedFormats()).filter(x=>['data_matrix','code_128','ean_13','upc_a','qr_code'].includes(x));
+if(!('BarcodeDetector' in window)){
+throw Error('Barcode detection unavailable. Try Chrome.');
+}
+let formats=(await BarcodeDetector.getSupportedFormats()).filter(x=>['data_matrix','code_128','qr_code','ean_13','upc_a'].includes(x));
 if(!formats.length)throw Error('No supported formats');
 let detector=new BarcodeDetector({formats});
-stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+
+let camera=await navigator.mediaDevices.getUserMedia({
+video:{facingMode:{ideal:'environment'}},
+audio:false
+});
+
+if(token!==session){
+camera.getTracks().forEach(t=>t.stop());
+return;
+}
+
+stream=camera;
 $('video').srcObject=stream;
 await $('video').play();
 active=true;
 msg('Scanning...');
+
 async function scan(){
-if(!active)return;
+if(!active||token!==session)return;
 try{
-let a=await detector.detect($('video'));
-if(a.length){
-$('raw').value=a[0].rawValue;
+let result=await detector.detect($('video'));
+if(!active||token!==session)return;
+if(result.length){
+$('raw').value=result[0].rawValue;
 stop();
 decode();
-return
+return;
 }
-}catch{}
-requestAnimationFrame(scan)
+}catch(e){}
+requestAnimationFrame(scan);
 }
-scan()
-}catch(e){stop();msg(e.message)}
+scan();
+}catch(e){
+stop();
+msg(e.message);
+}
 };
+
+function days(exp){
+let n=new Date();
+return Math.round((Date.parse(exp+'T00:00:00Z')-Date.UTC(n.getFullYear(),n.getMonth(),n.getDate()))/86400000);
+}
+
+function render(){
+$('stats').replaceChildren();
+let counts=[
+['Expired',rows.filter(r=>days(r.exp)<0).length],
+['Within 30 days',rows.filter(r=>days(r.exp)>=0&&days(r.exp)<=30).length],
+['Within 60 days',rows.filter(r=>days(r.exp)>=0&&days(r.exp)<=60).length],
+['Within 90 days',rows.filter(r=>days(r.exp)>=0&&days(r.exp)<=90).length]
+];
+
+counts.forEach(([label,count])=>{
+let div=document.createElement('div');
+div.className='stat';
+let b=document.createElement('b');
+b.textContent=count;
+div.append(b,document.createTextNode(label));
+$('stats').append(div);
+});
+
+$('items').replaceChildren();
+let q=$('search').value.toLowerCase();
+let f=$('filter').value;
+
+rows.map((r,i)=>({r,i})).sort((a,b)=>a.r.exp.localeCompare(b.r.exp)).forEach(({r,i})=>{
+let d=days(r.exp);
+if(!Object.values(r).join(' ').toLowerCase().includes(q))return;
+if(f==='expired'&&d>=0)return;
+if(f!=='all'&&f!=='expired'&&(d<0||d>Number(f)))return;
+
+let box=document.createElement('div');
+box.className='item';
+let title=document.createElement('strong');
+title.textContent=r.product;
+let info=document.createElement('p');
+info.textContent='LOT: '+r.lot+' | EXP: '+r.exp+' | Qty: '+r.qty+' | '+r.loc;
+let status=document.createElement('p');
+status.textContent=d<0?'EXPIRED':d+' days remaining';
+status.style.color=d<0?'#b91c1c':d<=90?'#b45309':'#15803d';
+
+let edit=document.createElement('button');
+edit.textContent='Edit';
+edit.onclick=()=>{
+editing=i;
+for(let k of ['raw','gtin','product','lot','exp','qty','loc']){
+$(k).value=r[k]||'';
+}
+$('verify').checked=false;
+$('form').scrollIntoView();
+};
+
+let del=document.createElement('button');
+del.textContent='Delete';
+del.style.background='#b91c1c';
+del.onclick=()=>{
+if(confirm('Delete this item?')){
+rows.splice(i,1);
+editing=-1;
+persist();
+render();
+}
+};
+
+box.append(title,info,status,edit,del);
+$('items').append(box);
+});
+}
+
 $('form').onsubmit=e=>{
 e.preventDefault();
-let r=['name','lot','exp','qty','loc'].map(id=>$(id).value);
+let r={};
+for(let k of ['raw','gtin','product','lot','exp','qty','loc']){
+r[k]=$(k).value.trim();
+}
+if(editing>=0){
+rows[editing]=r;
+}else{
 rows.push(r);
-let a=document.createElement('article');
-let today=new Date();
-today.setHours(0,0,0,0);
-let days=Math.round((new Date(r[2]+'T00:00:00')-today)/86400000);
-a.textContent=r.join(' | ')+' | '+(days<0?'EXPIRED':days+' days remaining');
-$('items').append(a);
-msg('Saved for this session only.')
+}
+if(r.gtin)catalog[r.gtin]=r.product;
+editing=-1;
+let ok=persist();
+render();
+if(ok){
+$('form').reset();
+$('raw').value='';
+msg('Inventory saved on this device.');
+}
 };
+
+$('search').oninput=render;
+$('filter').onchange=render;
+render();
 </script>
+</body>
 </html>
