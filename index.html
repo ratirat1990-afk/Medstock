@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MedStock Scanner</title>
+<style>
+body{font:16px system-ui;background:#edf4f7;color:#173348;max-width:600px;margin:auto;padding:20px}
+video,input,button{box-sizing:border-box;width:100%;margin:6px 0;padding:12px;border-radius:8px;border:1px solid #b7cbd4}
+video{background:#173348;padding:0}
+button{background:#176d79;color:white;font-weight:bold}
+label{display:block}
+article{background:white;padding:12px;margin:8px 0;border-radius:8px}
+</style>
+<h1>MedStock Scanner</h1>
+<p>Demo only. Use fictional inventory data.</p>
+<video id="video" playsinline muted></video>
+<button id="start">Open camera</button>
+<button id="stop">Stop camera</button>
+<p id="status" role="status">Ready</p>
+<form id="form">
+<label>Barcode<input id="raw"></label>
+<button type="button" id="decode">Decode GS1</button>
+<label>Product name<input id="name" required></label>
+<label>Lot<input id="lot" required></label>
+<label>Expiration<input id="exp" type="date" required></label>
+<label>Quantity<input id="qty" type="number" min="1" value="1" required></label>
+<label>Location<input id="loc" required></label>
+<button>Save test item</button>
+</form>
+<h2>Test inventory</h2>
+<div id="items"></div>
+<script>
+const $=id=>document.getElementById(id);
+let stream,active=false,rows=[];
+const msg=s=>$('status').textContent=s;
+function stop(){
+active=false;
+stream?.getTracks().forEach(t=>t.stop());
+$('video').srcObject=null;
+}
+function decode(){
+let s=$('raw').value.trim().replace(/^\]d2|^\]C1/,'');
+$('lot').value='';
+$('exp').value='';
+let e='',l='';
+if(s.includes('(17)')){
+e=s.match(/\(17\)(\d{6})/)?.[1]||'';
+l=s.match(/\(10\)([^\(\x1d]+)/)?.[1]||'';
+}else if(s.startsWith('01')&&s.length>=16){
+let p=16;
+while(p<s.length){
+if(s[p]==='\x1d'){p++;continue}
+let ai=s.slice(p,p+2);p+=2;
+if(ai==='17'){e=s.slice(p,p+6);p+=6}
+else if(ai==='10'||ai==='21'){
+let q=s.indexOf('\x1d',p);
+if(q<0)q=s.length;
+if(ai==='10')l=s.slice(p,q);
+p=q
+}else break
+}
+}
+if(l)$('lot').value=l;
+if(/^\d{6}$/.test(e)){
+let y=2000+ +e.slice(0,2),m=+e.slice(2,4),d=+e.slice(4);
+if(m>=1&&m<=12&&d>=1&&d<=new Date(y,m,0).getDate())
+$('exp').value=`${y}-${e.slice(2,4)}-${e.slice(4)}`
+}
+msg('Verify LOT and EXP on packaging. Fill missing fields manually.')
+}
+$('decode').onclick=decode;
+$('stop').onclick=stop;
+$('start').onclick=async()=>{
+stop();
+try{
+if(!('BarcodeDetector' in window))
+throw Error('Barcode detection not supported in this browser. Use manual entry.');
+let formats=(await BarcodeDetector.getSupportedFormats()).filter(x=>['data_matrix','code_128','ean_13','upc_a','qr_code'].includes(x));
+if(!formats.length)throw Error('No supported formats');
+let detector=new BarcodeDetector({formats});
+stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+$('video').srcObject=stream;
+await $('video').play();
+active=true;
+msg('Scanning...');
+async function scan(){
+if(!active)return;
+try{
+let a=await detector.detect($('video'));
+if(a.length){
+$('raw').value=a[0].rawValue;
+stop();
+decode();
+return
+}
+}catch{}
+requestAnimationFrame(scan)
+}
+scan()
+}catch(e){stop();msg(e.message)}
+};
+$('form').onsubmit=e=>{
+e.preventDefault();
+let r=['name','lot','exp','qty','loc'].map(id=>$(id).value);
+rows.push(r);
+let a=document.createElement('article');
+let today=new Date();
+today.setHours(0,0,0,0);
+let days=Math.round((new Date(r[2]+'T00:00:00')-today)/86400000);
+a.textContent=r.join(' | ')+' | '+(days<0?'EXPIRED':days+' days remaining');
+$('items').append(a);
+msg('Saved for this session only.')
+};
+</script>
+</html>
